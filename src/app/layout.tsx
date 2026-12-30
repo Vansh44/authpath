@@ -39,6 +39,14 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           </Suspense>
         </header>
         {children}
+        <footer className="mx-auto w-full max-w-4xl px-5 pb-8 text-sm sm:px-8">
+          <Link
+            href="/privacy"
+            className="text-muted underline underline-offset-4 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            Privacy policy
+          </Link>
+        </footer>
       </body>
     </html>
   );
