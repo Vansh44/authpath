@@ -19,6 +19,7 @@ type State =
   | { status: "loading"; query: string }
   | { status: "error"; message: string }
   | { status: "saved"; slug: string }
+  | { status: "signed-out" }
   | { status: "unsaved"; guide: OAuthGuideData; warning?: string };
 
 async function requestGuide(query: string): Promise<State> {
@@ -36,6 +37,8 @@ async function requestGuide(query: string): Promise<State> {
     };
   }
 
+  if (res.status === 401) return { status: "signed-out" };
+
   // A host timeout can return an HTML page instead of JSON.
   const body: GenerateResponse | null = await res.json().catch(() => null);
   if (!res.ok || !body?.guide) {
@@ -48,9 +51,9 @@ async function requestGuide(query: string): Promise<State> {
   return { status: "unsaved", guide: body.guide, warning: body.warning };
 }
 
-export default function GuideGenerator() {
+export default function GuideGenerator({ initialQuery }: { initialQuery: string }) {
   const router = useRouter();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [state, setState] = useState<State>({ status: "idle" });
   const loading = state.status === "loading";
 
@@ -60,8 +63,12 @@ export default function GuideGenerator() {
     if (!trimmed || loading) return;
     setState({ status: "loading", query: trimmed });
     const result = await requestGuide(trimmed);
-    if (result.status === "saved") {
-      router.push(`/guides/${result.slug}`);
+    if (result.status === "saved" || result.status === "signed-out") {
+      router.push(
+        result.status === "saved"
+          ? `/guides/${result.slug}`
+          : `/login?app=${encodeURIComponent(trimmed)}`
+      );
       setState({ status: "idle" }); // so coming back here doesn't show stale progress
       return;
     }

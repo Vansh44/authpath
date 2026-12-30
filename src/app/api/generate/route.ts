@@ -2,11 +2,12 @@ import { NextResponse } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { GuideSchema } from "@/lib/guide-schema";
+import { createAuthClient } from "@/lib/auth";
 import { countGuidesCreatedSince, findSavedGuide } from "@/lib/guides";
 import { inspectPortalUrl } from "@/lib/portal-check";
-import { DAY_MS, MAX_GUIDES_PER_DAY, startsInLastDay, takeVisitorSlot } from "@/lib/rate-limit";
+import { DAY_MS, MAX_GUIDES_PER_DAY, startsInLastDay, takeSlot } from "@/lib/rate-limit";
 import { slugify } from "@/lib/slug";
-import { supabase } from "@/lib/supabase";
+import { createAdminClient } from "@/lib/supabase-admin";
 import { OAuthGuideData } from "@/types/guide";
 
 const anthropic = new Anthropic(); // reads ANTHROPIC_API_KEY
@@ -91,11 +92,20 @@ export async function POST(req: Request) {
   }
 
   try {
-    // Saved guides are free to serve, so they skip the limits below.
+    // Saved guides are free to serve, so they need no account and skip the limits below.
     const existing = await findSavedGuide(query);
     if (existing) {
       return NextResponse.json({ slug: existing.slug, guide: existing, saved: true, reused: true });
     }
+
+    const auth = await createAuthClient();
+    const { data: session } = await auth.auth.getUser();
+    if (!session.user) {
+      return NextResponse.json({ error: "Sign in to create a new guide." }, { status: 401 });
+    }
+
+    // Created before any paid work, so a missing key fails without spending credits.
+    const admin = createAdminClient();
 
     const createdToday = await countGuidesCreatedSince(new Date(Date.now() - DAY_MS));
     if (Math.max(createdToday + inFlight, startsInLastDay()) >= MAX_GUIDES_PER_DAY) {
@@ -105,9 +115,9 @@ export async function POST(req: Request) {
       );
     }
 
-    // The host sets x-forwarded-for. Requests without it share one allowance.
-    const visitor = req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "unknown";
-    const slot = takeVisitorSlot(visitor);
+    // Limit the address as well as the account, because new accounts are free to make.
+    const ip = req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "unknown";
+    const slot = takeSlot([`user:${session.user.id}`, `ip:${ip}`]);
     if (!slot.allowed) {
       const minutes = Math.ceil(slot.retryAfterSeconds / 60);
       return tooManyRequests(
@@ -118,7 +128,7 @@ export async function POST(req: Request) {
 
     inFlight++;
     try {
-      return await generateGuide(query);
+      return await generateGuide(query, admin);
     } finally {
       inFlight--;
     }
@@ -131,7 +141,7 @@ export async function POST(req: Request) {
   }
 }
 
-async function generateGuide(query: string) {
+async function generateGuide(query: string, admin: ReturnType<typeof createAdminClient>) {
   // Step 1: Research with Claude + web search
   const researchPrompt = `
 You are an expert Developer Relations engineer investigating how to create and get approval for a custom OAuth 2.0 app for: "${query}".
@@ -184,7 +194,7 @@ ${researchText}
   };
 
   // Step 4: Save to Supabase (upsert by slug)
-  const { error } = await supabase.from("guides").upsert(
+  const { error } = await admin.from("guides").upsert(
     {
       slug,
       app_name: parsed.appName,
